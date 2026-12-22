@@ -27,6 +27,8 @@
   const OPT = { tokutei: { n: "特定記録", y: 210 }, kani: { n: "簡易書留", y: 350 }, ippan: { n: "一般書留", y: 480 } };
   const sokuOf = (g) => (g <= 250 ? 300 : g <= 1000 ? 400 : 690); // 速達の追加料金
   const PACK = { smart: { n: "スマートレター", y: 210, L: 25, W: 17, T: 2, g: 1000 }, lpl: { n: "レターパックライト", y: 430, L: 34, W: 24.8, T: 3, g: 4000 }, lpp: { n: "レターパックプラス", y: 600, L: 34, W: 24.8, T: 99, g: 4000 } };
+  // 選び肢のまちがいに使う料金表の値（2026-12-24 以降の日の選び肢で、正解より小さい・大きいまちがいをそろえるため）
+  const PRICES = [...new Set([TEIKEI, HAGAKI, OFUKU, ...NAI.map((x) => x[1]), ...GAI.map((x) => x[1]), ...Object.values(OPT).map((o) => o.y), ...Object.values(PACK).map((k) => k.y), TEIKEI + 300, TEIKEI + 400, TEIKEI + 690, 63, 94, 100])].sort((p, q) => p - q);
 
   // 2段目「どの種類の郵便？」
   const GROUPS = {
@@ -64,7 +66,37 @@
   const yen = (n) => fmt(n) + "円";
   const cm = (x) => String(Math.round(x * 10) / 10);
   // 選び肢をそろえる（正解を先頭に入れ、重ならない・0より大きいものだけ n 個）
-  function optsOf(R, ans, cands, n) { const out = [ans]; for (const c of cands) { if (out.length >= n) break; if (c && !out.includes(c)) out.push(c); } return shuffle(R, out); }
+  // 2026-12-24 以降の日の問題（と、日付の無い練習・とことん）だけ、選び肢の正解を大きさの何番目にするかをばらけさせる（過去の日は変えない）
+  const FRESH_FROM = "2026-12-24";
+  let curFresh = false;
+  const isFresh = (tag) => { const m = /\|(\d{4}-\d\d-\d\d):/.exec(String(tag || "")); return !m || m[1] >= FRESH_FROM; };
+  const numOf = (t) => Number(String(t).replace(/[^0-9]/g, ""));
+  // 正解が小さい方から r 番目になるよう、正解より小さいまちがいを r 個・大きいまちがいを need−r 個、候補の順に選ぶ。
+  // 先頭の must 個（よくある思いちがい）は、小さい・大きいにかかわらず入れる。足りない側は反対側から足す。r の重みは、4択なら両はしを2倍（思いちがいで片側が決まっても真ん中が半分ほどになるように）
+  function placed(R, ans, list, need, must = 1) {
+    const ok = (c, got) => c > 0 && c !== ans && !got.includes(c), forced = [];
+    for (const c of list.slice(0, must)) if (ok(c, forced)) forced.push(c);
+    const lo = forced.filter((c) => c < ans), hi = forced.filter((c) => c > ans), a = lo.length, b = need - hi.length;
+    const W = Array.from({ length: need + 1 }, (_, r) => (need === 3 && (r === 0 || r === 3) ? 2 : 1));
+    let x = R() * W.slice(a, b + 1).reduce((p, q) => p + q, 0), r = b;
+    for (let k = a; k <= b; k++) { x -= W[k]; if (x < 0) { r = k; break; } }
+    const rest = [];
+    for (const c of list) {
+      if (forced.includes(c) || !ok(c, [...lo, ...hi])) continue;
+      if (c < ans && lo.length < r) lo.push(c); else if (c > ans && hi.length < need - r) hi.push(c); else rest.push(c);
+    }
+    for (const c of rest) { if (lo.length + hi.length >= need) break; if (ok(c, [...lo, ...hi])) (c < ans ? lo : hi).push(c); }
+    return [...lo, ...hi];
+  }
+  // 選び肢をそろえる（正解を先頭に入れ、重ならない・0より大きいものだけ n 個）
+  function optsOf(R, ans, cands, n) {
+    if (curFresh) {
+      const a = numOf(ans), near = PRICES.filter((v) => v !== a).sort((p, q) => Math.abs(p - a) - Math.abs(q - a) || p - q);
+      const w = placed(R, a, [...cands.map(numOf), ...near], n - 1);
+      return shuffle(R, [ans, ...w.map(yen)]);
+    }
+    const out = [ans]; for (const c of cands) { if (out.length >= n) break; if (c && !out.includes(c)) out.push(c); } return shuffle(R, out);
+  }
   const yens = (a) => a.filter((x) => x > 0).map(yen);
   const MEDIA = ["友だちへの手紙", "お礼の手紙", "書類を送る", "本を送る", "写真を送る", "旅先から"];
   // 大きさの一言
@@ -202,6 +234,7 @@
   function make(tag) {
     const [kind] = String(tag).split("|"), k = Object.prototype.hasOwnProperty.call(BY, kind) ? BY[kind] : null;
     if (!k) return null;
+    curFresh = isFresh(tag);
     const p = k.make(rng(seedOf(tag)), k.lv);
     return { tag, kind, lv: k.lv, name: k.name, look: k.look, key: k.key, type: "act", rev: false, src: k.src.map((s) => SRC[s]), ...p };
   }
@@ -213,12 +246,39 @@
     const R = rng(seedOf("day:" + date)), e = pickN(R, kindsOf(0), 2), n = pickN(R, kindsOf(1), 2), h = pickN(R, kindsOf(2), 1);
     return [...e, ...n, ...h].map((id, i) => `${id}|${date}:d${i}`);
   }
-  // 上級の3問（むずかしいだけ・今日の5問のむずかしいとは別の種類）
+  // 上級の3問（むずかしいだけ・今日の5問のむずかしいとは別の種類）。
+  // 2026-12-24 以降の日は、前の日の上級に出た種類を出さず、前の2日の種類も後回しにする（毎日同じ問いが続かないように）。
+  // 1日3つを前の日と重ねずに、今日のむずかしいも除いて出すには、むずかしい種類が7つ以上要る。むずかしい種類が足りない分は HARD_EXTRA（ふつうの種類）から足す（足すのは先に1つまで）。過去の日（〜12-23）は今までの選び方のまま変えない
+  const HARD_FROM = "2026-12-24", HARD_EXTRA = ["omoi", "atsui"];
+  const DAY = 864e5, dayStr = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const hardOld = (date) => {
+    const dh = dailyTags(date)[4].split("|")[0], R = rng(seedOf("hard:" + date));
+    return pickN(R, kindsOf(2).filter((x) => x !== dh), 3);
+  };
+  const hardMemo = new Map();
+  function hardKinds(date) {
+    if (!/^\d{4}-\d\d-\d\d$/.test(date) || date < HARD_FROM) return hardOld(date);
+    if (hardMemo.has(date)) return hardMemo.get(date);
+    // HARD_FROM から順に決める（前の日の結果を使うため）。同じ日付はいつも同じ結果になる
+    for (let ms = Date.parse(HARD_FROM); dayStr(ms) <= date; ms += DAY) {
+      const d = dayStr(ms);
+      if (hardMemo.has(d)) continue;
+      const p1 = hardKinds(dayStr(ms - DAY)), p2 = hardKinds(dayStr(ms - 2 * DAY));
+      const dh = dailyTags(d)[4].split("|")[0], R = rng(seedOf("hard:" + d));
+      // まずむずかしい種類から（前の2日を避ける→前の日を避ける）、足りなければ足すふつうの種類を1つ、まだ足りなければ残りの順
+      const main = kindsOf(2).filter((x) => x !== dh), ext = HARD_EXTRA.filter((x) => x !== dh), h = pickN(R, main.filter((x) => !p1.includes(x) && !p2.includes(x)), 3);
+      const add = (arr, k = 3) => { if (h.length < 3) h.push(...pickN(R, arr.filter((x) => !h.includes(x)), Math.min(k, 3 - h.length))); };
+      add(main.filter((x) => !p1.includes(x)));
+      add(ext.filter((x) => !p1.includes(x) && !p2.includes(x)), 1); add(ext.filter((x) => !p1.includes(x)), 1);
+      add(main); add(ext);
+      hardMemo.set(d, h);
+    }
+    return hardMemo.get(date);
+  }
   function hardTags(date) {
-    const dh = dailyTags(date)[4].split("|")[0], R = rng(seedOf("hard:" + date)), h = pickN(R, kindsOf(2).filter((x) => x !== dh), 3);
-    return h.map((id, i) => `${id}|${date}:h${i}`);
+    return hardKinds(date).map((id, i) => `${id}|${date}:h${i}`);
   }
 
-  const KIT = { KINDS, BY, GROUPS, LV, SRC, NAI, GAI, PACK, OPT, clsOf, priceOf, kindsOf, seedOf, rng, make, keyOf, dailyTags, hardTags, pickN };
+  const KIT = { KINDS, BY, GROUPS, LV, SRC, NAI, GAI, PACK, OPT, clsOf, priceOf, kindsOf, seedOf, rng, make, keyOf, dailyTags, hardTags, HARD_FROM, HARD_EXTRA, FRESH_FROM, pickN };
   if (typeof module !== "undefined" && module.exports) module.exports = KIT; else root.KIT = KIT;
 })(typeof self !== "undefined" ? self : this);
